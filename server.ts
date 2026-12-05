@@ -39,7 +39,7 @@ import {
 } from './src/db/inventory.ts';
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
@@ -905,6 +905,10 @@ app.get('/api/images/:id', async (req, res) => {
     const message = error instanceof Error ? error.message : 'Failed to load image.';
     res.status(500).json({ error: message });
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
 });
 
 async function startServer() {
