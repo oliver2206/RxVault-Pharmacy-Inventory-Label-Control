@@ -1,0 +1,6 @@
+{
+  "name": "RxVault — Pharmacy Inventory & Label Control",
+  "description": "Clinical pharmacy inventory management system with Firebase authentication, PostgreSQL stock ledger, and high-resolution medication label & packaging storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
