@@ -146,6 +146,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }),
       });
 
+      if (!response.headers.get('content-type')?.includes('application/json')) {
+        throw new Error(
+          'Authentication service is unavailable. Ensure this website is deployed with its API server.'
+        );
+      }
+
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || 'Failed to sync user profile with database.');
@@ -277,6 +283,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail, password }),
         });
+        if (!loginRes.headers.get('content-type')?.includes('application/json')) {
+          throw new Error(
+            'Authentication service is unavailable. Ensure this website is deployed with its API server.'
+          );
+        }
         const loginData = await loginRes.json().catch(() => ({}));
 
         if (loginRes.ok && loginData.token && loginData.user) {
