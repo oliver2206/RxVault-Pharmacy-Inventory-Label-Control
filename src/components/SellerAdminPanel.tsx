@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -7,7 +7,9 @@ import {
   RefreshCw,
   ShieldAlert,
   Store,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import type { Medication, SellerAccountOverview } from '../types/pharmacy.ts';
@@ -31,9 +33,9 @@ function formatDateTime(iso?: string): string {
 }
 
 function formatPrice(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat('en-PH', {
     style: 'currency',
-    currency: 'USD',
+    currency: 'PHP',
   }).format(cents / 100);
 }
 
@@ -41,7 +43,7 @@ export function SellerAdminPanel({
   onInspectMedication,
   onRefreshGlobalInventory,
 }: SellerAdminPanelProps) {
-  const { getToken, profile } = useAuth();
+  const { getToken, profile, provisionSellerFirebaseAccount } = useAuth();
 
   const [subTab, setSubTab] = useState<'sellers' | 'listings'>('sellers');
   const [sellers, setSellers] = useState<SellerAccountOverview[]>([]);
@@ -50,6 +52,22 @@ export function SellerAdminPanel({
   const [error, setError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Add Seller / Staff Account Modal State
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState('Seller');
+  const [newPharmacy, setNewPharmacy] = useState('Central Dispensary');
+  const [newLicense, setNewLicense] = useState('');
+  const [newSellerStatus, setNewSellerStatus] = useState<'approved' | 'pending' | 'suspended'>(
+    'approved'
+  );
+  const [newQuota, setNewQuota] = useState('250');
+  const [newCanWrite, setNewCanWrite] = useState(true);
+  const [creatingSeller, setCreatingSeller] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const fetchOverview = useCallback(
     async (silent = false) => {
@@ -78,6 +96,79 @@ export function SellerAdminPanel({
   useEffect(() => {
     fetchOverview();
   }, [fetchOverview]);
+
+  const handleCreateSeller = async (e: FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    setToastMsg(null);
+
+    const parsedQuota = Number.parseInt(newQuota, 10);
+    if (Number.isNaN(parsedQuota) || parsedQuota < 0) {
+      setCreateError('SKU quota must be a valid non-negative whole number.');
+      return;
+    }
+    if (newPassword && newPassword.length < 6) {
+      setCreateError('If providing a password, it must be at least 6 characters.');
+      return;
+    }
+
+    setCreatingSeller(true);
+    try {
+      const firebaseResult = await provisionSellerFirebaseAccount({
+        email: newEmail,
+        password: newPassword || undefined,
+        displayName: newName,
+      });
+
+      const token = await getToken();
+      const res = await fetch('/api/admin/sellers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          uid: firebaseResult.uid,
+          email: newEmail.trim(),
+          displayName: newName.trim(),
+          role: newRole,
+          pharmacyName: newPharmacy.trim(),
+          licenseNumber: newLicense.trim(),
+          sellerStatus: newSellerStatus,
+          canManageInventory: newCanWrite,
+          maxSkuQuota: parsedQuota,
+          isAdmin: newRole === 'Admin',
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to create seller account.');
+      }
+
+      setSellers((prev) => [{ ...data.seller, skuCount: 0, totalUnits: 0 }, ...prev]);
+      setToastMsg(
+        firebaseResult.note
+          ? `Account created for ${newEmail.trim()}. ${firebaseResult.note}`
+          : `Seller account created for ${newEmail.trim()} and ready for login.`
+      );
+      setAddModalOpen(false);
+      setNewName('');
+      setNewEmail('');
+      setNewPassword('');
+      setNewRole('Seller');
+      setNewPharmacy('Central Dispensary');
+      setNewLicense('');
+      setNewSellerStatus('approved');
+      setNewQuota('250');
+      setNewCanWrite(true);
+      await onRefreshGlobalInventory();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Unable to create seller account.');
+    } finally {
+      setCreatingSeller(false);
+    }
+  };
 
   const updateSeller = async (
     targetUid: string,
@@ -179,13 +270,13 @@ export function SellerAdminPanel({
               Seller Admin Control Center
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Approve seller accounts, control inventory permissions &amp; SKU quotas, and moderate
-              medication listings
+              Create seller accounts, manage permissions &amp; SKU quotas, and moderate medication
+              listings
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
@@ -212,6 +303,18 @@ export function SellerAdminPanel({
               <span>Seller Listings ({listings.length})</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError(null);
+              setAddModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Add Account</span>
+          </button>
 
           <button
             type="button"
@@ -299,6 +402,7 @@ export function SellerAdminPanel({
                 {sellers.map((seller) => {
                   const isSelf = seller.uid === profile?.uid;
                   const isBusy = savingKey === seller.uid;
+                  const isPendingAuth = seller.uid.startsWith('pending:');
                   return (
                     <tr key={seller.uid} className="hover:bg-slate-50/70">
                       <td className="py-3.5 px-5">
@@ -312,7 +416,9 @@ export function SellerAdminPanel({
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">{seller.email}</div>
                         <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                          Last active {formatDateTime(seller.lastActiveAt)}
+                          {isPendingAuth
+                            ? 'Awaiting first sign-in'
+                            : `Last active ${formatDateTime(seller.lastActiveAt)}`}
                         </div>
                       </td>
 
@@ -326,27 +432,26 @@ export function SellerAdminPanel({
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={seller.isAdmin ? 'Admin' : seller.role}
-                            disabled={isBusy || isSelf}
-                            onChange={(e) => {
-                              const nextRole = e.target.value;
-                              updateSeller(seller.uid, {
-                                role: nextRole,
-                                isAdmin: nextRole === 'Admin',
-                              });
-                            }}
-                            aria-label={`Role for ${seller.email}`}
-                            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
-                          >
-                            <option value="Seller">Seller</option>
-                            <option value="Pharmacist">Pharmacist</option>
-                            <option value="Lead Pharmacist">Lead Pharmacist</option>
-                            <option value="Inventory Auditor">Inventory Auditor</option>
-                            <option value="Admin">Admin</option>
-                          </select>
-                        </div>
+                        <select
+                          value={seller.isAdmin ? 'Admin' : seller.role}
+                          disabled={isBusy || isSelf}
+                          onChange={(e) => {
+                            const nextRole = e.target.value;
+                            updateSeller(seller.uid, {
+                              role: nextRole,
+                              isAdmin: nextRole === 'Admin',
+                            });
+                          }}
+                          aria-label={`Role for ${seller.email}`}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                        >
+                          <option value="Seller">Seller</option>
+                          <option value="Pharmacist">Pharmacist</option>
+                          <option value="Lead Pharmacist">Lead Pharmacist</option>
+                          <option value="Pharmacy Technician">Pharmacy Technician</option>
+                          <option value="Inventory Auditor">Inventory Auditor</option>
+                          <option value="Admin">Admin</option>
+                        </select>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -519,6 +624,190 @@ export function SellerAdminPanel({
             </table>
           </div>
         </section>
+      )}
+
+      {/* Add Seller / Staff Account Modal */}
+      {addModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-seller-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3
+                  id="add-seller-title"
+                  className="font-display text-base font-semibold text-slate-900"
+                >
+                  Add Seller or Staff Account
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Create and assign permissions for a new pharmacy seller or staff member
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSeller} className="p-6 space-y-4">
+              {createError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                  {createError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Marco Santos"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Email / Gmail
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="seller@rxvault.ph"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Initial Password (Optional for Google Sign-In accounts)
+                </label>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 6 characters if using email/password login"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  >
+                    <option value="Seller">Seller</option>
+                    <option value="Pharmacist">Pharmacist</option>
+                    <option value="Lead Pharmacist">Lead Pharmacist</option>
+                    <option value="Pharmacy Technician">Pharmacy Technician</option>
+                    <option value="Inventory Auditor">Inventory Auditor</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Storefront / Branch
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newPharmacy}
+                    onChange={(e) => setNewPharmacy(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Seller Status
+                  </label>
+                  <select
+                    value={newSellerStatus}
+                    onChange={(e) =>
+                      setNewSellerStatus(
+                        e.target.value as 'approved' | 'pending' | 'suspended'
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                  >
+                    <option value="approved">Approved</option>
+                    <option value="pending">Pending Review</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">SKU Quota</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={newQuota}
+                    onChange={(e) => setNewQuota(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    License #
+                  </label>
+                  <input
+                    type="text"
+                    value={newLicense}
+                    onChange={(e) => setNewLicense(e.target.value)}
+                    placeholder="RPH-44902"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newCanWrite}
+                  onChange={(e) => setNewCanWrite(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                />
+                <span>Allow seller to add, edit, and adjust medication stock</span>
+              </label>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingSeller}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-60 cursor-pointer"
+                >
+                  {creatingSeller && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Create Seller Account</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

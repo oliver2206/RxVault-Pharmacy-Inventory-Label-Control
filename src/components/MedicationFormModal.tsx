@@ -475,7 +475,7 @@ export function MedicationFormModal({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Unit Price (USD)
+                Unit Price (PHP ₱)
               </label>
               <input
                 type="number"

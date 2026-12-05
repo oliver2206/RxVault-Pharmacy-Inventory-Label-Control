@@ -10,10 +10,12 @@ import {
 import {
   EmailAuthProvider,
   createUserWithEmailAndPassword,
+  linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
@@ -22,7 +24,11 @@ import {
   verifyBeforeUpdateEmail,
   type User,
 } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import {
+  auth,
+  getAdminProvisionerAuth,
+  googleAuthProvider,
+} from '../lib/firebase.ts';
 import type { UserProfile } from '../types/pharmacy.ts';
 
 interface SignUpParams {
@@ -55,6 +61,12 @@ interface AuthContextValue {
   changeAccountEmail: (newEmail: string, currentPassword?: string) => Promise<string>;
   changeAccountPassword: (newPassword: string, currentPassword?: string) => Promise<string>;
   sendVerificationEmail: () => Promise<string>;
+  resetPassword: (email: string) => Promise<string>;
+  provisionSellerFirebaseAccount: (params: {
+    email: string;
+    password?: string;
+    displayName: string;
+  }) => Promise<{ uid: string | null; firebaseCreated: boolean; note?: string }>;
   refreshProfile: () => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -77,7 +89,7 @@ function formatFirebaseAuthError(err: unknown): string {
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'Incorrect email or password. Please verify your credentials and try again.';
+      return 'Incorrect email or password. If this email was registered with Google, click "Continue with Google" below or use "Forgot?" to set a password.';
     case 'auth/popup-closed-by-user':
       return 'Sign-in window was closed before completing authentication.';
     case 'auth/operation-not-allowed':
@@ -183,9 +195,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSyncing(true);
       try {
         const cred = await signInWithPopup(auth, googleAuthProvider);
-        const syncedProfile = await syncUserToDatabase(cred.user, {
-          displayName: cred.user.displayName ?? undefined,
-        });
+        let syncedProfile: UserProfile;
+        try {
+          syncedProfile = await syncUserToDatabase(cred.user, {
+            displayName: cred.user.displayName ?? undefined,
+          });
+        } catch (syncErr) {
+          await firebaseSignOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setProfile(null);
+          throw syncErr;
+        }
         if (options?.requireExplicitSignIn) {
           await firebaseSignOut(auth);
           setFirebaseUser(null);
@@ -214,7 +234,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSyncing(true);
       try {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-        const syncedProfile = await syncUserToDatabase(cred.user);
+        let syncedProfile: UserProfile;
+        try {
+          syncedProfile = await syncUserToDatabase(cred.user);
+        } catch (syncErr) {
+          await firebaseSignOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setProfile(null);
+          throw syncErr;
+        }
         setFirebaseUser(cred.user);
         setProfile(syncedProfile);
       } catch (err) {
@@ -238,21 +266,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const cleanEmail = params.email.trim();
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
-        if (params.displayName.trim()) {
-          await updateProfile(cred.user, { displayName: params.displayName.trim() });
+        try {
+          if (params.displayName.trim()) {
+            await updateProfile(cred.user, { displayName: params.displayName.trim() });
+          }
+          // Force-refresh ID token after updateProfile so PostgreSQL syncs complete profile immediately
+          await syncUserToDatabase(
+            cred.user,
+            {
+              displayName: params.displayName.trim(),
+              pharmacyName: params.pharmacyName.trim(),
+              role: params.role.trim(),
+              licenseNumber: params.licenseNumber?.trim() ?? '',
+            },
+            true
+          );
+        } catch (syncErr) {
+          // Roll back newly created Firebase Auth user if database synchronization failed
+          await cred.user.delete().catch(async () => {
+            await firebaseSignOut(auth).catch(() => {});
+          });
+          setFirebaseUser(null);
+          setProfile(null);
+          throw syncErr;
         }
-        // Force-refresh ID token after updateProfile so PostgreSQL syncs complete profile immediately
-        await syncUserToDatabase(
-          cred.user,
-          {
-            displayName: params.displayName.trim(),
-            pharmacyName: params.pharmacyName.trim(),
-            role: params.role.trim(),
-            licenseNumber: params.licenseNumber?.trim() ?? '',
-          },
-          true
-        );
-        // Sign out after account creation so user lands on Sign In before logging in
+        // Sign out after account creation so user lands on Login before logging in
         await firebaseSignOut(auth);
         setFirebaseUser(null);
         setProfile(null);
@@ -391,8 +429,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setSyncing(true);
       try {
-        try {
+        const hasPasswordProvider = current.providerData.some((p) => p.providerId === 'password');
+        const applyPassword = async () => {
+          if (!hasPasswordProvider && current.email) {
+            try {
+              const credential = EmailAuthProvider.credential(current.email, newPassword);
+              await linkWithCredential(current, credential);
+              return;
+            } catch (linkErr: unknown) {
+              const linkCode =
+                typeof linkErr === 'object' && linkErr !== null && 'code' in linkErr
+                  ? String((linkErr as { code?: unknown }).code)
+                  : '';
+              if (linkCode !== 'auth/provider-already-linked') {
+                throw linkErr;
+              }
+            }
+          }
           await updatePassword(current, newPassword);
+        };
+
+        try {
+          await applyPassword();
         } catch (err: unknown) {
           const code =
             typeof err === 'object' && err !== null && 'code' in err
@@ -400,7 +458,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               : '';
           if (code === 'auth/requires-recent-login') {
             await reauthenticateActiveUser(current, currentPassword);
-            await updatePassword(current, newPassword);
+            await applyPassword();
           } else {
             throw err;
           }
@@ -423,6 +481,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await sendEmailVerification(current);
     return `Verification email sent to ${current.email}.`;
   }, []);
+
+  const resetPassword = useCallback(async (email: string) => {
+    const clean = email.trim();
+    if (!clean || !clean.includes('@')) {
+      throw new Error('Enter your email address above first so we can send a reset link.');
+    }
+    try {
+      await sendPasswordResetEmail(auth, clean);
+      return `Password reset link sent to ${clean}. Check your inbox to reset your password.`;
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  }, []);
+
+  const provisionSellerFirebaseAccount = useCallback(
+    async (params: { email: string; password?: string; displayName: string }) => {
+      if (!params.password || params.password.length < 6) {
+        return {
+          uid: null,
+          firebaseCreated: false,
+          note: 'Account pre-provisioned for Google Sign-In with assigned seller permissions.',
+        };
+      }
+      const secondaryAuth = getAdminProvisionerAuth();
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          secondaryAuth,
+          params.email.trim(),
+          params.password
+        );
+        if (params.displayName.trim()) {
+          await updateProfile(cred.user, { displayName: params.displayName.trim() });
+        }
+        const uid = cred.user.uid;
+        await firebaseSignOut(secondaryAuth);
+        return {
+          uid,
+          firebaseCreated: true,
+        };
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/operation-not-allowed') {
+          return {
+            uid: null,
+            firebaseCreated: false,
+            note: 'Email/Password sign-in is disabled in Firebase Console, so this account was pre-provisioned for Google Sign-In.',
+          };
+        }
+        throw new Error(formatFirebaseAuthError(err));
+      }
+    },
+    []
+  );
 
   const refreshProfile = useCallback(async () => {
     const current = auth.currentUser;
@@ -459,6 +573,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         changeAccountEmail,
         changeAccountPassword,
         sendVerificationEmail,
+        resetPassword,
+        provisionSellerFirebaseAccount,
         refreshProfile,
         signOut,
       }}

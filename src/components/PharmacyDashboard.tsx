@@ -34,9 +34,9 @@ type StockFilter = 'all' | 'in_stock' | 'low_stock' | 'cold_chain';
 type InventoryViewMode = 'table' | 'grid';
 
 function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat('en-PH', {
     style: 'currency',
-    currency: 'USD',
+    currency: 'PHP',
   }).format(cents / 100);
 }
 

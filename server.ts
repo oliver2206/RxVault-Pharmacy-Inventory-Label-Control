@@ -13,6 +13,7 @@ import {
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import {
+  adminCreateSellerAccount,
   adminUpdateUserControls,
   getOrCreateUser,
   listAllUsersWithStats,
@@ -141,6 +142,13 @@ app.post('/api/auth/sync', requireAuth, async (req: AuthRequest, res) => {
     });
 
     cacheSyncedUser(syncedUser);
+
+    if (syncedUser.accountStatus === 'suspended' || syncedUser.sellerStatus === 'suspended') {
+      return res.status(403).json({
+        error: 'Your seller account has been suspended by an administrator.',
+      });
+    }
+
     res.json({ user: syncedUser });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to synchronize account.';
@@ -447,6 +455,68 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req: AuthReque
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to load admin overview.';
     res.status(500).json({ error: message });
+  }
+});
+
+// Admin create / pre-provision a new seller or staff account
+app.post('/api/admin/sellers', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'Please provide a valid email address.' });
+    }
+    if (!displayName) {
+      return res.status(400).json({ error: 'Please provide the account holder full name.' });
+    }
+
+    const sellerStatus =
+      body.sellerStatus === 'approved' ||
+      body.sellerStatus === 'pending' ||
+      body.sellerStatus === 'suspended'
+        ? body.sellerStatus
+        : 'approved';
+
+    const maxSkuQuota = body.maxSkuQuota !== undefined ? Number(body.maxSkuQuota) : 250;
+    if (!Number.isInteger(maxSkuQuota) || maxSkuQuota < 0) {
+      return res.status(400).json({ error: 'SKU quota must be a non-negative integer.' });
+    }
+
+    const role =
+      typeof body.role === 'string' && body.role.trim()
+        ? body.role.trim().slice(0, 60)
+        : 'Seller';
+
+    const created = await adminCreateSellerAccount({
+      uid: typeof body.uid === 'string' ? body.uid.slice(0, 128) : null,
+      email: email.slice(0, 160),
+      displayName: displayName.slice(0, 120),
+      role,
+      pharmacyName:
+        typeof body.pharmacyName === 'string' && body.pharmacyName.trim()
+          ? body.pharmacyName.trim().slice(0, 120)
+          : 'Central Dispensary',
+      licenseNumber:
+        typeof body.licenseNumber === 'string' ? body.licenseNumber.trim().slice(0, 60) : '',
+      sellerStatus,
+      canManageInventory:
+        typeof body.canManageInventory === 'boolean' ? body.canManageInventory : true,
+      maxSkuQuota,
+      isAdmin: role === 'Admin' || body.isAdmin === true,
+    });
+
+    broadcastInventoryEvent('inventory_changed', {
+      action: 'seller_created',
+      targetUid: created.uid,
+    });
+
+    res.status(201).json({ seller: created });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to create seller account.';
+    const status = message.includes('already exists') ? 409 : 500;
+    res.status(status).json({ error: message });
   }
 });
 

@@ -9,14 +9,18 @@ export interface AuthRequest extends Request {
   dbUser?: UserRecord;
 }
 
-const syncedUidCache = new Map<string, UserRecord>();
+const CACHE_TTL_MS = 30_000;
+const syncedUidCache = new Map<string, { user: UserRecord; expiresAt: number }>();
 
 export function invalidateUserCache(uid: string) {
   syncedUidCache.delete(uid);
 }
 
 export function cacheSyncedUser(user: UserRecord) {
-  syncedUidCache.set(user.uid, user);
+  syncedUidCache.set(user.uid, {
+    user,
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
 }
 
 export const requireAuth = async (
@@ -39,8 +43,8 @@ export const requireAuth = async (
     req.user = decodedToken;
 
     const cached = syncedUidCache.get(decodedToken.uid);
-    if (cached) {
-      req.dbUser = cached;
+    if (cached && cached.expiresAt > Date.now()) {
+      req.dbUser = cached.user;
       return next();
     }
 
@@ -50,7 +54,7 @@ export const requireAuth = async (
       displayName: typeof decodedToken.name === 'string' ? decodedToken.name : undefined,
     });
 
-    syncedUidCache.set(decodedToken.uid, dbUser);
+    cacheSyncedUser(dbUser);
     req.dbUser = dbUser;
     return next();
   } catch (error) {

@@ -67,6 +67,31 @@ export async function getOrCreateUser(input: SyncUserInput): Promise<UserRecord>
       return updated;
     }
 
+    // Claim any pre-provisioned seller account created from Seller Admin Panel
+    const pendingByEmail = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${cleanEmail.toLowerCase()} AND ${users.uid} LIKE 'pending:%'`)
+      .limit(1);
+
+    if (pendingByEmail.length > 0) {
+      const pre = pendingByEmail[0];
+      const [claimed] = await db
+        .update(users)
+        .set({
+          uid: input.uid,
+          email: cleanEmail,
+          displayName: pre.displayName || cleanName || cleanEmail.split('@')[0] || 'Seller',
+          isAdmin: pre.isAdmin || isPrimaryAdmin,
+          lastActiveAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, pre.id))
+        .returning();
+
+      return claimed;
+    }
+
     const [{ totalUsers }] = await db
       .select({ totalUsers: sql<number>`count(*)::int` })
       .from(users);
@@ -192,3 +217,58 @@ export async function adminUpdateUserControls(
     throw new Error('Failed to update seller permissions.', { cause: error });
   }
 }
+
+export async function adminCreateSellerAccount(input: {
+  uid?: string | null;
+  email: string;
+  displayName: string;
+  role: string;
+  pharmacyName: string;
+  licenseNumber: string;
+  sellerStatus: 'approved' | 'pending' | 'suspended';
+  canManageInventory: boolean;
+  maxSkuQuota: number;
+  isAdmin: boolean;
+}): Promise<UserRecord> {
+  try {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const existingByEmail = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${cleanEmail}`)
+      .limit(1);
+
+    if (existingByEmail.length > 0) {
+      throw new Error('An account with this email already exists in the system.');
+    }
+
+    const assignedUid =
+      input.uid && input.uid.trim() ? input.uid.trim() : `pending:${cleanEmail}`;
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: assignedUid,
+        email: input.email.trim(),
+        displayName: input.displayName.trim(),
+        role: input.isAdmin ? 'Admin' : input.role.trim(),
+        pharmacyName: input.pharmacyName.trim() || 'Central Dispensary',
+        licenseNumber: input.licenseNumber.trim(),
+        isAdmin: input.isAdmin,
+        accountStatus: input.sellerStatus === 'suspended' ? 'suspended' : 'active',
+        sellerStatus: input.sellerStatus,
+        canManageInventory: input.canManageInventory,
+        maxSkuQuota: input.maxSkuQuota,
+      })
+      .returning();
+
+    return created;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already exists')) {
+      throw error;
+    }
+    console.error('Database query failed creating seller account:', error);
+    throw new Error('Failed to create seller account.', { cause: error });
+  }
+}
+
