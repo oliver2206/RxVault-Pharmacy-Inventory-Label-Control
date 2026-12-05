@@ -5,6 +5,7 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  passwordHash: text('password_hash'),
   displayName: text('display_name').notNull().default(''),
   role: text('role').notNull().default('Pharmacist'),
   pharmacyName: text('pharmacy_name').notNull().default('Central Dispensary'),

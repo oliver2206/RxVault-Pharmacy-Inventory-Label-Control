@@ -6,8 +6,8 @@ import {
   productImages,
   stockMovements,
   type MedicationRecord,
-  type UserRecord,
 } from './schema.ts';
+import type { SafeUserRecord } from '../lib/auth-crypto.ts';
 
 export interface CreateMedicationInput {
   sku: string;
@@ -164,7 +164,7 @@ const INITIAL_FORMULARY: Omit<CreateMedicationInput, 'sku'>[] & { sku: string }[
   },
 ];
 
-export async function ensureInitialFormularySeed(user: UserRecord): Promise<void> {
+export async function ensureInitialFormularySeed(user: SafeUserRecord): Promise<void> {
   try {
     const [{ count }] = await db
       .select({ count: sql<number>`count(*)::int` })

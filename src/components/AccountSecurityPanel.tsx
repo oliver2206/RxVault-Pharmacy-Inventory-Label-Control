@@ -73,7 +73,7 @@ export function AccountSecurityPanel() {
   }, [profile]);
 
   const providers = firebaseUser?.providerData.map((p) => p.providerId) ?? [];
-  const hasPasswordProvider = providers.includes('password');
+  const hasPasswordProvider = providers.includes('password') || Boolean(profile?.hasPassword);
   const hasGoogleProvider = providers.includes('google.com');
 
   const providerLabel = [
@@ -81,7 +81,7 @@ export function AccountSecurityPanel() {
     hasPasswordProvider ? 'Email & Password' : null,
   ]
     .filter(Boolean)
-    .join(' · ') || 'Firebase Session';
+    .join(' · ') || 'Database Session';
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -231,10 +231,14 @@ export function AccountSecurityPanel() {
               {firebaseUser?.email ?? profile?.email}
             </dd>
             <dd className="text-[11px] mt-0.5">
-              {firebaseUser?.emailVerified ? (
-                <span className="text-emerald-700 font-medium">Verified Identity</span>
+              {firebaseUser ? (
+                firebaseUser.emailVerified ? (
+                  <span className="text-emerald-700 font-medium">Verified Identity</span>
+                ) : (
+                  <span className="text-amber-700 font-medium">Pending Email Verification</span>
+                )
               ) : (
-                <span className="text-amber-700 font-medium">Pending Email Verification</span>
+                <span className="text-emerald-700 font-medium">Database Password Session</span>
               )}
             </dd>
           </div>
@@ -269,14 +273,14 @@ export function AccountSecurityPanel() {
           <div>
             <dt className="text-slate-500">Last Sign-In Time</dt>
             <dd className="font-mono text-slate-800 mt-0.5">
-              {formatSessionTime(firebaseUser?.metadata.lastSignInTime)}
+              {formatSessionTime(firebaseUser?.metadata.lastSignInTime ?? profile?.lastActiveAt)}
             </dd>
           </div>
 
           <div>
             <dt className="text-slate-500">Account Created</dt>
             <dd className="font-mono text-slate-800 mt-0.5">
-              {formatSessionTime(firebaseUser?.metadata.creationTime)}
+              {formatSessionTime(firebaseUser?.metadata.creationTime ?? profile?.createdAt)}
             </dd>
           </div>
 

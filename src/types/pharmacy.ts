@@ -11,6 +11,7 @@ export interface UserProfile {
   sellerStatus: 'approved' | 'pending' | 'suspended' | string;
   canManageInventory: boolean;
   maxSkuQuota: number;
+  hasPassword?: boolean;
   lastActiveAt: string;
   createdAt: string;
   updatedAt: string;

@@ -4,7 +4,7 @@ import { AuthScreen } from './components/AuthScreen.tsx';
 import { PharmacyDashboard } from './components/PharmacyDashboard.tsx';
 
 function RootViewport() {
-  const { firebaseUser, profile, loading } = useAuth();
+  const { profile, loading } = useAuth();
 
   if (loading) {
     return (
@@ -15,7 +15,7 @@ function RootViewport() {
     );
   }
 
-  if (!firebaseUser || !profile) {
+  if (!profile) {
     return <AuthScreen />;
   }
 

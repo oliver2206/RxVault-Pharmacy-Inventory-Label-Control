@@ -1,22 +1,29 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrCreateUser } from '../db/users.ts';
-import type { UserRecord } from '../db/schema.ts';
+import { verifyServerSessionToken, type SafeUserRecord } from '../lib/auth-crypto.ts';
+import { getOrCreateUser, getUserByUid } from '../db/users.ts';
+
+export interface AuthenticatedPrincipal {
+  uid: string;
+  email?: string;
+  name?: string;
+}
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
-  dbUser?: UserRecord;
+  user?: DecodedIdToken | AuthenticatedPrincipal;
+  dbUser?: SafeUserRecord;
+  authMode?: 'firebase' | 'server';
 }
 
 const CACHE_TTL_MS = 30_000;
-const syncedUidCache = new Map<string, { user: UserRecord; expiresAt: number }>();
+const syncedUidCache = new Map<string, { user: SafeUserRecord; expiresAt: number }>();
 
 export function invalidateUserCache(uid: string) {
   syncedUidCache.delete(uid);
 }
 
-export function cacheSyncedUser(user: UserRecord) {
+export function cacheSyncedUser(user: SafeUserRecord) {
   syncedUidCache.set(user.uid, {
     user,
     expiresAt: Date.now() + CACHE_TTL_MS,
@@ -38,8 +45,48 @@ export const requireAuth = async (
     return res.status(401).json({ error: 'Unauthorized: Empty authentication token' });
   }
 
+  // 1. Check signed server session token (`rxv1.*`)
+  if (token.startsWith('rxv1.')) {
+    const verified = verifyServerSessionToken(token);
+    if (!verified) {
+      return res.status(401).json({ error: 'Unauthorized: Invalid or expired session token' });
+    }
+
+    try {
+      const cached = syncedUidCache.get(verified.uid);
+      let dbUser: SafeUserRecord | null = null;
+      if (cached && cached.expiresAt > Date.now()) {
+        dbUser = cached.user;
+      } else {
+        dbUser = await getUserByUid(verified.uid);
+        if (dbUser) {
+          cacheSyncedUser(dbUser);
+        }
+      }
+
+      if (!dbUser) {
+        return res.status(401).json({ error: 'Unauthorized: Account no longer exists' });
+      }
+
+      req.authMode = 'server';
+      req.dbUser = dbUser;
+      req.user = {
+        uid: dbUser.uid,
+        email: dbUser.email,
+        name: dbUser.displayName,
+      };
+
+      return next();
+    } catch (error) {
+      console.error('Server session verification failed:', error);
+      return res.status(500).json({ error: 'Failed to verify session' });
+    }
+  }
+
+  // 2. Otherwise verify Firebase ID token
   try {
     const decodedToken = await adminAuth.verifyIdToken(token);
+    req.authMode = 'firebase';
     req.user = decodedToken;
 
     const cached = syncedUidCache.get(decodedToken.uid);

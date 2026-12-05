@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
@@ -13,20 +14,24 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { firebaseProjectId } from '../lib/firebase.ts';
 
+type AuthMode = 'signin' | 'signup' | 'changepass';
+
 export function AuthScreen() {
   const {
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
+    changePasswordWithCurrent,
     resetPassword,
     syncing,
     authError,
     clearAuthError,
   } = useAuth();
 
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [pharmacyName, setPharmacyName] = useState('Central Dispensary');
@@ -40,12 +45,18 @@ export function AuthScreen() {
 
   const activeError = localError || authError;
   const isEmailDisabledError = activeError === 'EMAIL_PASSWORD_DISABLED';
+  const isUnauthorizedDomainError = activeError === 'UNAUTHORIZED_DOMAIN';
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
-  const switchMode = (nextMode: 'signin' | 'signup') => {
+  const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     setLocalError(null);
     setSuccessMessage(null);
     clearAuthError();
+    if (nextMode !== 'changepass') {
+      setCurrentPassword('');
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -58,7 +69,7 @@ export function AuthScreen() {
         await signInWithGoogle({ requireExplicitSignIn: true });
         setMode('signin');
         setSuccessMessage(
-          'Google account registered and synced. Please click Continue with Google to sign in.'
+          'Google account registered and saved in database. Please click Continue with Google to sign in.'
         );
       } else {
         await signInWithGoogle();
@@ -91,8 +102,47 @@ export function AuthScreen() {
     setSuccessMessage(null);
     clearAuthError();
 
-    if (!email.trim() || !password) {
-      setLocalError('Please provide both your email address and password.');
+    if (!email.trim()) {
+      setLocalError('Please enter your email address.');
+      return;
+    }
+
+    if (mode === 'changepass') {
+      if (!currentPassword) {
+        setLocalError('Please enter your current password.');
+        return;
+      }
+      if (password.length < 6) {
+        setLocalError('New password must be at least 6 characters long.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setLocalError('New password and confirmation do not match.');
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const msg = await changePasswordWithCurrent({
+          email,
+          currentPassword,
+          newPassword: password,
+        });
+        setCurrentPassword('');
+        setPassword('');
+        setConfirmPassword('');
+        setMode('signin');
+        setSuccessMessage(msg);
+      } catch (err) {
+        setLocalError(err instanceof Error ? err.message : 'Unable to change password.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!password) {
+      setLocalError('Please enter your password.');
       return;
     }
 
@@ -129,7 +179,7 @@ export function AuthScreen() {
         setConfirmPassword('');
         setMode('signin');
         setSuccessMessage(
-          'Account created and synced. Please sign in with your email and password.'
+          'Account created and recorded in database. Please sign in with your email and password.'
         );
       }
     } catch {
@@ -147,9 +197,13 @@ export function AuthScreen() {
         {/* Left Form Column */}
         <section className="lg:col-span-6 p-7 sm:p-10 lg:p-12 flex flex-col justify-center bg-white">
           <div className="max-w-md w-full mx-auto">
-            <div className="flex items-center justify-between gap-4 mb-6">
+            <div className="flex items-center justify-between gap-3 mb-6">
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-                {mode === 'signin' ? 'Login' : 'Sign Up'}
+                {mode === 'signin'
+                  ? 'Login'
+                  : mode === 'signup'
+                    ? 'Sign Up'
+                    : 'Change Password'}
               </h1>
 
               <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
@@ -185,7 +239,9 @@ export function AuthScreen() {
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                 {mode === 'signin'
                   ? 'Sign in to access Admin Inventory & Label Verification or Seller Counter POS.'
-                  : 'Create your staff or seller account, then sign in to open your workspace.'}
+                  : mode === 'signup'
+                    ? 'Create your staff or seller account to save your profile in the database, then log in.'
+                    : 'Verify your current password to update your login password in the database.'}
               </p>
             </div>
 
@@ -205,7 +261,27 @@ export function AuthScreen() {
                 className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2.5"
               >
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                {isEmailDisabledError ? (
+                {isUnauthorizedDomainError ? (
+                  <div className="space-y-1.5">
+                    <p className="font-semibold">
+                      Google Sign-In needs this domain authorized in Firebase ({currentHost}).
+                    </p>
+                    <p>
+                      You can sign up and log in with <strong>Email &amp; Password</strong> right
+                      here immediately, or add <span className="font-mono">{currentHost}</span> in
+                      Firebase Authentication Settings:
+                    </p>
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-blue-700 underline hover:text-blue-800"
+                    >
+                      <span>Open Firebase Authorized Domains</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                ) : isEmailDisabledError ? (
                   <div className="space-y-1.5">
                     <p className="font-semibold">
                       Email/Password sign-in is not yet enabled in this Firebase project.
@@ -300,6 +376,31 @@ export function AuthScreen() {
                 />
               </div>
 
+              {mode === 'changepass' && (
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-current-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    aria-label="Current Password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Current password"
+                    className="w-full rounded-xl border border-slate-200 pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+
               <div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -308,10 +409,16 @@ export function AuthScreen() {
                     type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                    aria-label="Password"
+                    aria-label={mode === 'changepass' ? 'New Password' : 'Password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password"
+                    placeholder={
+                      mode === 'changepass'
+                        ? 'New password (min 6 chars)'
+                        : mode === 'signup'
+                          ? 'Password (min 6 chars)'
+                          : 'Password'
+                    }
                     className="w-full rounded-xl border border-slate-200 pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                   />
                   <button
@@ -325,7 +432,14 @@ export function AuthScreen() {
                 </div>
 
                 {mode === 'signin' && (
-                  <div className="flex justify-end mt-1.5">
+                  <div className="flex items-center justify-between mt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('changepass')}
+                      className="text-xs font-medium text-slate-600 hover:text-blue-600 cursor-pointer"
+                    >
+                      Change password
+                    </button>
                     <button
                       type="button"
                       onClick={handleForgotPassword}
@@ -338,7 +452,7 @@ export function AuthScreen() {
                 )}
               </div>
 
-              {mode === 'signup' && (
+              {(mode === 'signup' || mode === 'changepass') && (
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -349,7 +463,9 @@ export function AuthScreen() {
                     aria-label="Confirm Password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Confirm password"
+                    placeholder={
+                      mode === 'changepass' ? 'Confirm new password' : 'Confirm password'
+                    }
                     className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
                   />
                 </div>
@@ -364,78 +480,102 @@ export function AuthScreen() {
                 <span>
                   {busy
                     ? syncing
-                      ? 'Syncing account...'
+                      ? 'Syncing database...'
                       : 'Authenticating...'
                     : mode === 'signin'
                       ? 'Login'
-                      : 'Create Account'}
+                      : mode === 'signup'
+                        ? 'Create Account'
+                        : 'Update Password'}
                 </span>
               </button>
             </form>
 
-            <div className="relative my-5">
-              <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                <div className="w-full border-t border-slate-200" />
+            {mode === 'changepass' ? (
+              <div className="mt-4 flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={sendingReset}
+                  className="font-medium text-blue-600 hover:text-blue-700 cursor-pointer disabled:opacity-50"
+                >
+                  {sendingReset ? 'Sending reset link...' : 'Forgot / Google password reset email'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                >
+                  Back to Login
+                </button>
               </div>
-              <div className="relative flex justify-center text-xs">
-                <span className="bg-white px-3 text-slate-400">or</span>
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="relative my-5">
+                  <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                    <div className="w-full border-t border-slate-200" />
+                  </div>
+                  <div className="relative flex justify-center text-xs">
+                    <span className="bg-white px-3 text-slate-400">or</span>
+                  </div>
+                </div>
 
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={busy}
-              className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
-              <span>
-                {mode === 'signin' ? 'Continue with Google' : 'Sign Up with Google'}
-              </span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={busy}
+                  className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>
+                    {mode === 'signin' ? 'Continue with Google' : 'Sign Up with Google'}
+                  </span>
+                </button>
 
-            <p className="text-xs text-slate-500 mt-6">
-              {mode === 'signin' ? (
-                <>
-                  Need a staff account?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('signup')}
-                    className="font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
-                  >
-                    Sign Up
-                  </button>
-                </>
-              ) : (
-                <>
-                  Already have an account?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('signin')}
-                    className="font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
-                  >
-                    Login
-                  </button>
-                </>
-              )}
-            </p>
+                <p className="text-xs text-slate-500 mt-6">
+                  {mode === 'signin' ? (
+                    <>
+                      Need a staff account?{' '}
+                      <button
+                        type="button"
+                        onClick={() => switchMode('signup')}
+                        className="font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                      >
+                        Sign Up
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      Already have an account?{' '}
+                      <button
+                        type="button"
+                        onClick={() => switchMode('signin')}
+                        className="font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                      >
+                        Login
+                      </button>
+                    </>
+                  )}
+                </p>
+              </>
+            )}
           </div>
         </section>
 
@@ -508,20 +648,16 @@ export function AuthScreen() {
 
             {/* Pharmacist behind counter */}
             <g>
-              {/* Hair */}
               <path
                 d="M322,126 C322,86 382,82 396,118 C416,125 424,155 415,184 C405,212 375,218 355,215 C325,215 304,195 308,162 C310,142 315,134 322,126 Z"
                 fill="#0F172A"
               />
-              {/* Face */}
               <ellipse cx="358" cy="146" rx="18" ry="20" fill="#FCD5B5" />
-              {/* Glasses */}
               <g stroke="#1E293B" strokeWidth="1.6" fill="none">
                 <circle cx="351" cy="144" r="5.5" />
                 <circle cx="366" cy="144" r="5.5" />
                 <line x1="356.5" y1="144" x2="360.5" y2="144" />
               </g>
-              {/* Smile */}
               <path
                 d="M353,154 Q358,158 363,154"
                 stroke="#B45309"
@@ -529,16 +665,11 @@ export function AuthScreen() {
                 fill="none"
                 strokeLinecap="round"
               />
-              {/* Coat & Blue Lab Undershirt */}
               <path
                 d="M312,216 C318,186 340,178 358,178 C378,178 398,188 404,218 L414,312 L302,312 Z"
                 fill="#2563EB"
               />
-              <path
-                d="M342,178 L374,178 L370,256 L346,256 Z"
-                fill="#FFFFFF"
-              />
-              {/* Pharmacist Arm holding bottle */}
+              <path d="M342,178 L374,178 L370,256 L346,256 Z" fill="#FFFFFF" />
               <path
                 d="M322,226 L296,262 L322,272"
                 stroke="#FCD5B5"
@@ -555,7 +686,6 @@ export function AuthScreen() {
               d="M250,318 L466,318 L466,482 C466,502 450,518 430,518 L286,518 C266,518 250,502 250,482 Z"
               fill="url(#counterGrad)"
             />
-            {/* Medical Cross on Counter */}
             <g fill="#FFFFFF">
               <rect x="352" y="388" width="12" height="36" rx="3" />
               <rect x="340" y="400" width="36" height="12" rx="3" />
@@ -563,10 +693,8 @@ export function AuthScreen() {
 
             {/* Customer / Staff Member in Striped Blue Shirt */}
             <g>
-              {/* Legs */}
               <path d="M180,360 L188,488 L226,488 L228,360 Z" fill="#D1D5DB" />
               <path d="M222,360 L234,504 L264,504 L256,360 Z" fill="#E5E7EB" />
-              {/* Striped Shirt Torso */}
               <path
                 d="M156,238 C162,212 184,198 206,198 C228,198 248,214 252,240 L258,364 L166,364 Z"
                 fill="#2563EB"
@@ -578,21 +706,18 @@ export function AuthScreen() {
                 <line x1="166" y1="302" x2="255" y2="302" />
                 <line x1="166" y1="322" x2="256" y2="322" />
               </g>
-              {/* Head */}
               <ellipse cx="204" cy="170" rx="16" ry="20" fill="#FCD5B5" />
               <path
                 d="M186,166 C186,144 218,136 226,154 C216,158 202,158 192,168 Z"
                 fill="#0F172A"
               />
               <circle cx="212" cy="168" r="2" fill="#0F172A" />
-              {/* Arm handing clipboard */}
               <path
                 d="M236,244 L274,264"
                 stroke="#FCD5B5"
                 strokeWidth="12"
                 strokeLinecap="round"
               />
-              {/* Clipboard */}
               <rect
                 x="258"
                 y="222"

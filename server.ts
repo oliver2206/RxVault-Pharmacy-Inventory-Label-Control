@@ -15,9 +15,15 @@ import {
 import {
   adminCreateSellerAccount,
   adminUpdateUserControls,
+  authenticateUserWithPassword,
+  changeUserPasswordAuthenticated,
+  changeUserPasswordPublic,
   getOrCreateUser,
   listAllUsersWithStats,
+  registerUserWithPassword,
 } from './src/db/users.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
+import { signServerSessionToken } from './src/lib/auth-crypto.ts';
 import {
   adjustMedicationStock,
   adminUpdateMedicationListing,
@@ -158,6 +164,193 @@ app.post('/api/auth/sync', requireAuth, async (req: AuthRequest, res) => {
 
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   res.json({ user: req.dbUser });
+});
+
+// Direct database-backed account registration (also links Firebase UID if Bearer token provided)
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+    if (!displayName) {
+      return res.status(400).json({ error: 'Please enter your full name.' });
+    }
+
+    let verifiedFirebaseUid: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      if (token && !token.startsWith('rxv1.')) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(token);
+          if ((decoded.email ?? '').toLowerCase() === email.toLowerCase()) {
+            verifiedFirebaseUid = decoded.uid;
+          }
+        } catch {
+          // Proceed with database-local UID if Firebase token isn't present or expired
+        }
+      }
+    }
+
+    const registered = await registerUserWithPassword({
+      uid: verifiedFirebaseUid,
+      email: email.slice(0, 160),
+      password,
+      displayName: displayName.slice(0, 120),
+      role: typeof body.role === 'string' ? body.role.slice(0, 60) : 'Seller',
+      pharmacyName:
+        typeof body.pharmacyName === 'string' ? body.pharmacyName.slice(0, 120) : 'Central Dispensary',
+      licenseNumber:
+        typeof body.licenseNumber === 'string' ? body.licenseNumber.slice(0, 60) : '',
+    });
+
+    cacheSyncedUser(registered);
+    res.status(201).json({ registered: true, user: registered });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to register account.';
+    const status = message.includes('already exists') ? 409 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// Direct database-backed email/password login
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Please provide both your email address and password.' });
+    }
+
+    const result = await authenticateUserWithPassword(email, password);
+    if (result.status === 'NOT_FOUND') {
+      return res.status(404).json({
+        code: 'TRY_FIREBASE',
+        error: 'Account not found in database. Please sign up first.',
+      });
+    }
+
+    if (result.status === 'NO_LOCAL_PASSWORD') {
+      return res.status(401).json({
+        code: 'TRY_FIREBASE',
+        error:
+          'This account uses Google Sign-In and has no password set yet. Click "Continue with Google" or use "Forgot?" to set a password.',
+      });
+    }
+
+    if (result.status === 'INVALID_PASSWORD') {
+      return res.status(401).json({
+        code: 'INVALID_PASSWORD',
+        error: 'Incorrect email or password. Please verify your credentials and try again.',
+      });
+    }
+
+    if (result.user.accountStatus === 'suspended' || result.user.sellerStatus === 'suspended') {
+      return res.status(403).json({
+        error: 'Your seller account has been suspended by an administrator.',
+      });
+    }
+
+    cacheSyncedUser(result.user);
+    const token = signServerSessionToken(result.user.uid);
+    res.json({ user: result.user, token });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to authenticate.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// Authenticated password change / set password (works for both Google and password sessions)
+app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const currentPassword =
+      typeof body.currentPassword === 'string' ? body.currentPassword : undefined;
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+
+    const updated = await changeUserPasswordAuthenticated({
+      uid: req.dbUser!.uid,
+      currentPassword,
+      newPassword,
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Account not found.' });
+    }
+
+    invalidateUserCache(updated.uid);
+    cacheSyncedUser(updated);
+    res.json({ updated: true, user: updated });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to update password.';
+    const status = message.toLowerCase().includes('current password') ? 401 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// Login-screen password change (verifies email + currentPassword against server hash)
+app.post('/api/auth/change-password-public', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim() : '';
+    const currentPassword =
+      typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (!currentPassword) {
+      return res.status(400).json({ error: 'Please enter your current password.' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+
+    const result = await changeUserPasswordPublic({
+      email,
+      currentPassword,
+      newPassword,
+    });
+
+    if (result.status === 'NOT_FOUND') {
+      return res.status(404).json({ error: 'No account found with that email address.' });
+    }
+    if (result.status === 'NO_LOCAL_PASSWORD') {
+      return res.status(400).json({
+        code: 'NO_LOCAL_PASSWORD',
+        error:
+          'This account currently uses Google Sign-In without a password. Sign in with Google and set a password in Account & Sync, or click Forgot? to reset via email.',
+      });
+    }
+    if (result.status === 'INVALID_PASSWORD') {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+
+    if (result.status !== 'OK') {
+      return res.status(400).json({ error: 'Unable to update password.' });
+    }
+
+    invalidateUserCache(result.uid);
+    res.json({ updated: true });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to change password.';
+    res.status(500).json({ error: message });
+  }
 });
 
 // Authenticated Server-Sent Events stream for real-time inventory synchronization
@@ -489,9 +682,15 @@ app.post('/api/admin/sellers', requireAuth, requireAdmin, async (req: AuthReques
         ? body.role.trim().slice(0, 60)
         : 'Seller';
 
+    const password = typeof body.password === 'string' ? body.password : undefined;
+    if (password && password.length < 6) {
+      return res.status(400).json({ error: 'If setting a password, it must be at least 6 characters.' });
+    }
+
     const created = await adminCreateSellerAccount({
       uid: typeof body.uid === 'string' ? body.uid.slice(0, 128) : null,
       email: email.slice(0, 160),
+      password,
       displayName: displayName.slice(0, 120),
       role,
       pharmacyName:

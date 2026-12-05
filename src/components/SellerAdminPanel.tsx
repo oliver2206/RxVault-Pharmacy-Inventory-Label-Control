@@ -130,6 +130,7 @@ export function SellerAdminPanel({
         body: JSON.stringify({
           uid: firebaseResult.uid,
           email: newEmail.trim(),
+          password: newPassword || undefined,
           displayName: newName.trim(),
           role: newRole,
           pharmacyName: newPharmacy.trim(),
